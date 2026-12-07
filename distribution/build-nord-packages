@@ -86,9 +86,19 @@ if len(configs) != 1:
 toolkit_config = configs[0].parent
 libraries = toolkit_config.parent.parent
 sdk_depends = subprocess.check_output(["dpkg-deb", "-f", sdk_package, "Depends"], text=True).strip()
-app = package("nord-write", f"python3, ca-certificates, libsqlite3-0, fonts-liberation, fonts-dejavu-core, xdg-desktop-portal, "
-              f"xdg-desktop-portal-gtk | xdg-desktop-portal-backend, {sdk_depends}",
-              "Nord Write native offline writing application for Wayland")
+app_depends = (
+    "python3, ca-certificates, libsqlite3-0, fonts-liberation, "
+    "fonts-dejavu-core, xdg-desktop-portal, "
+    "xdg-desktop-portal-gtk | xdg-desktop-portal-backend"
+)
+if sdk_depends:
+    app_depends += f", {sdk_depends}"
+
+app = package(
+    "nord-write",
+    app_depends,
+    "Nord Write native offline writing application for Wayland"
+)
 build = staging / "native-build"
 subprocess.run(["cmake", "-S", base / "native", "-B", build,
                 "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr",

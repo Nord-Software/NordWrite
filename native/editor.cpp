@@ -790,6 +790,9 @@ public:
         browse_ = button("Browse…", [this] { browse(); });
         submit_ = button("Export", [this] { submitFile(); });
         back_ = button("Back to writing", [this] { page(Page::Write); });
+        open_ = button("Open for Editing…", [this] { selectUserDocument(LocalExport::Selection::Edit); });
+        save_ = button("Save", [this] { saveDocument(); });
+        save_->setToolTip("Save (Ctrl+S)");
         import_ = button("Import", [this] { filePage(Page::Import); });
         export_ = button("Export", [this] { filePage(Page::Export); });
         move_ = button("Move to…", [this] { moveTo(); });
@@ -812,12 +815,7 @@ public:
         }
         page(Page::Write);
         window_.onCloseRequested = [this] {
-            if (localExport_.isBusy()) {
-                message("A document access request is pending.");
-                return;
-            }
-
-            if (flush()) {
+            if (prepareClose()) {
                 remember();
                 ui::Application::instance()->quit();
             }
@@ -828,33 +826,99 @@ public:
     {
         if (!current_.id.empty()) body_->setFocus();
         if (!input.empty()) guard([&] { import(input); });
+
+        if (localExport_.hasSession()) {
+            localExport_.discoverDocuments(
+                [this](const fs::path& path,
+                       const std::string& documentId,
+                       const std::string& permissionId) {
+                    guard([&] {
+                        attachUserDocument(
+                            path, documentId, permissionId, false
+                        );
+                    });
+                },
+                [this](const std::string& error) {
+                    message("Document discovery failed: " + error);
+                }
+            );
+        }
     }
 
     bool flush()
     {
         saveTimer_.stop();
-        if (!dirty_ || current_.id.empty()) return true;
+        if (current_.id.empty()) return true;
+
+        // Check the editor contents even if a change notification
+        // was missed before the window started closing.
+        if (!dirty_ &&
+            current_.title == title_->text() &&
+            current_.body == body_->text())
+            return true;
+
         try {
             Draft updated = current_;
             updated.title = title_->text();
             updated.body = body_->text();
             bool refreshList = current_.title != updated.title;
+
             try {
                 library_.save(updated);
                 current_ = std::move(updated);
+                if (auto document = userDocuments_.find(current_.id);
+                    document != userDocuments_.end()) {
+                    auto& resource = document->second;
+                    resource.pendingBody = current_.body;
+
+                    // Persist edits to Virtual User Space.
+                    // The User API remains responsible for writing
+                    // authorized changes back to User Space.
+                    if (resource.workingCopyNeedsRefresh ||
+                        resource.pendingBody != resource.savedBody)
+                        writeWorkingCopy(resource);
+                }
                 message(savedMessage());
             } catch (const StaleDraft&) {
-                display(library_.recover(current_, displayTitle(updated.title) + " (recovered)", updated.body));
+                display(library_.recover(
+                    current_, displayTitle(updated.title) + " (recovered)", updated.body));
                 refreshList = true;
                 remember();
                 message("Saved edits in a recovered writing.");
             }
+
             dirty_ = false;
             updateCount();
             if (refreshList) updateTitles();
             return true;
         } catch (const std::exception& error) {
             message(std::string("Changes pending · ") + error.what());
+            return false;
+        }
+    }
+
+    bool prepareClose()
+    {
+        if (closePrepared_)
+            return true;
+        if (localExport_.isBusy()) {
+            message("A document access request is pending.");
+            return false;
+        }
+        if (!flush())
+            return false;
+
+        try {
+            for (auto& entry : userDocuments_) {
+                auto& document = entry.second;
+                if (document.workingCopyNeedsRefresh || document.pendingBody != document.savedBody)
+                    writeWorkingCopy(document);
+            }
+            closePrepared_ = true;
+            return true;
+        } catch (const std::exception& error) {
+            message(error.what());
+            std::cerr << nordwrite::product::name << ": " << error.what() << '\n';
             return false;
         }
     }
@@ -1148,6 +1212,8 @@ private:
         adopt(documentTools, find_, fill);
         adopt(documentTools, previewButton_, fill);
         adopt(documentTools, history_, fill);
+        adopt(documentTools, open_, fill);
+        adopt(documentTools, save_, fill);
         adopt(documentTools, import_, fill);
         adopt(documentTools, export_, fill);
         adopt(documentTools, move_, fill);
@@ -1334,6 +1400,13 @@ private:
         status_->setToolTip(value);
     }
     std::string savedMessage() const {
+        if (const auto document = userDocuments_.find(current_.id);
+            document != userDocuments_.end()) {
+            return !document->second.workingCopyNeedsRefresh &&
+                current_.body == document->second.savedBody
+                ? "Saved to User Space"
+                : "Saved on this device · User Space changes pending";
+        }
         return current_.shared ? "Saved on device · Nord Cloud" : "Saved on this device";
     }
     void updateCount() {
@@ -1405,6 +1478,7 @@ private:
     void display(Draft draft) {
         const bool switching = draft.id != current_.id;
         const bool different = switching || draft.body != body_->text() || draft.title != title_->text();
+
         current_ = std::move(draft);
         if (different) {
             body_->resetTypingStyle();
@@ -1497,6 +1571,8 @@ private:
         emptyNew_->setVisible(write && !hasWriting);
         section_->setVisible(!write || !hasWriting);
         section_->setText(write ? "No writings here yet" : page_ == Page::Import ? "Import a writing" : "Export Markdown");
+        open_->setVisible(localExport_.hasSession());
+        save_->setEnabled(write && hasWriting);
         history_->setEnabled(hasWriting);
         move_->setEnabled(hasWriting);
         delete_->setEnabled(hasWriting && !current_.shared); export_->setEnabled(hasWriting);
@@ -2105,9 +2181,193 @@ private:
         if (!flush()) return;
         auto draft = projects_.createWriting(place_.project,place_.module,file.stem().string(),std::move(text));
         display(std::move(draft)); filter_->setText(""); reading_ = false;
-        updateTitles(); remember(); page(Page::Write); message("Imported as a new writing");
+        updateTitles(); remember(); page(Page::Write);
+        body_->setFocus();
+        message("Imported as a new writing");
     }
     void import(const fs::path& file) { importBytes(file,readText(file)); }
+
+    void attachUserDocument(
+        const fs::path& path,
+        const std::string& documentId,
+        const std::string& permissionId,
+        bool activate)
+    {
+        if (!flush())
+            return;
+
+        for (const auto& entry : userDocuments_) {
+            if (entry.second.id == documentId) {
+                if (activate) {
+                    display(library_.load(entry.first));
+                    updateTitles();
+                    remember();
+                    page(Page::Write);
+                    body_->setFocus();
+                }
+
+                if (!permissionId.empty()) {
+                    preferences_.setValue(
+                        "UserDocuments/" + permissionId,
+                        entry.first
+                    );
+                    preferences_.sync();
+                }
+
+                return;
+            }
+        }
+
+        const auto contents = readText(path);
+
+        const std::string preferenceKey =
+            "UserDocuments/" + permissionId;
+
+        const auto existingId = permissionId.empty()
+            ? std::string()
+            : preferences_.stringValue(preferenceKey);
+
+        Draft draft;
+
+        if (!existingId.empty()) {
+            draft = library_.load(existingId);
+
+            if (draft.body != contents) {
+                draft.body = contents;
+                library_.save(draft);
+            }
+        } else {
+            draft = projects_.createWriting(
+                place_.project,
+                place_.module,
+                path.stem().string(),
+                contents
+            );
+        }
+
+        userDocuments_.insert_or_assign(
+            draft.id,
+            OpenDocument{
+                path,
+                documentId,
+                contents,
+                contents
+            }
+        );
+
+        if (!permissionId.empty()) {
+            preferences_.setValue(preferenceKey, draft.id);
+            preferences_.sync();
+        }
+
+        if (activate || current_.id.empty() || current_.id == draft.id) {
+            display(std::move(draft));
+            remember();
+
+            if (activate) {
+                filter_->setText("");
+                reading_ = false;
+                page(Page::Write);
+                body_->setFocus();
+            }
+        }
+
+        updateTitles();
+    }
+
+    void selectUserDocument(LocalExport::Selection selection)
+    {
+        if (!flush())
+            return;
+
+        const bool started = localExport_.selectDocument(
+            selection,
+            [this, selection](
+                const fs::path& path,
+                const std::string& documentId,
+                const std::string& permissionId) {
+                guard([&] {
+                    if (selection == LocalExport::Selection::Edit) {
+                        attachUserDocument(
+                            path, documentId, permissionId, true
+                        );
+                        message("Opened " + path.filename().string() + " from User Space");
+                    } else {
+                        import(path);
+                    }
+                });
+            },
+            [this](const std::string& error) {
+                message(error.empty() ? "Could not open the selected document." : error);
+            }
+        );
+
+        if (!started)
+            message("The User API is busy or unavailable.");
+    }
+
+    struct OpenDocument {
+        fs::path path;
+        std::string id;
+        std::string savedBody;
+        std::string pendingBody;
+        bool workingCopyNeedsRefresh = false;
+    };
+
+    static void writeWorkingCopy(OpenDocument& document)
+    {
+        document.workingCopyNeedsRefresh = true;
+        std::ofstream output(document.path, std::ios::binary | std::ios::trunc);
+        output.write(document.pendingBody.data(), static_cast<std::streamsize>(document.pendingBody.size()));
+        output.close();
+        if (!output)
+            throw std::runtime_error("Could not save the session copy of " + document.path.filename().string() + ".");
+    }
+
+    void saveDocument()
+    {
+        const auto draftId = current_.id;
+        if (draftId.empty() || !flush() || current_.id != draftId)
+            return;
+
+        auto document = userDocuments_.find(draftId);
+        if (document == userDocuments_.end() ||
+            (!document->second.workingCopyNeedsRefresh &&
+             document->second.pendingBody == document->second.savedBody)) {
+            message(savedMessage());
+            return;
+        }
+
+        if (localExport_.isBusy()) {
+            message("Saved on this device · a User API request is pending.");
+            return;
+        }
+
+        guard([&] {
+            auto text = document->second.pendingBody;
+            writeWorkingCopy(document->second);
+
+            const bool started = localExport_.commitDocument(
+                document->second.id,
+                [this, draftId, text = std::move(text)]() mutable {
+                    if (auto saved = userDocuments_.find(draftId); saved != userDocuments_.end()) {
+                        saved->second.savedBody = std::move(text);
+                        saved->second.workingCopyNeedsRefresh = false;
+                    }
+                    if (current_.id == draftId && !dirty_)
+                        message(savedMessage());
+                },
+                [this, draftId](const std::string& error) {
+                    if (current_.id == draftId)
+                        message("Saved on this device · User Space save failed: " + error);
+                }
+            );
+            message(started
+                ? "Saving to User Space…"
+                : "Saved on this device · User Space save could not start.");
+        });
+    }
+
     void filePage(Page target)
     {
         if (!flush()) return;
@@ -2144,26 +2404,23 @@ private:
 
         if (target != Page::Import) return;
 
-        if (appliance_) {
-            applianceFiles_.openText(
-                [this](const fs::path& name,
-                       std::string text) {
-                    guard([&] {
-                        importBytes(
-                            name,
-                            normalizeText(std::move(text)));
-                    });
-                });
-
+        if (localExport_.hasSession()) {
+            selectUserDocument(LocalExport::Selection::Import);
             return;
         }
 
-        path_->setText(
-            base::paths::userDirectory(
-                base::paths::UserDirectory::Documents));
+        if (appliance_) {
+            applianceFiles_.openText(
+                [this](const fs::path& name, std::string text) {
+                    guard([&] {
+                        importBytes(name, normalizeText(std::move(text)));
+                    });
+                });
+            return;
+        }
 
+        path_->setText(base::paths::userDirectory(base::paths::UserDirectory::Documents));
         submit_->setText("Import writing");
-
         page(Page::Import);
     }
 
@@ -2200,15 +2457,28 @@ private:
         confirm_.setTitle("Delete this local writing?"); confirm_.setText(displayTitle(current_.title));
         confirm_.setConfirmText("Delete writing"); confirm_.setDestructive(true);
         confirm_.onAccepted = [this, id = current_.id, gen = current_.generation] {
-            guard([&] { library_.removeLocal(id,gen); reloadPlace(""); page(Page::Write); });
+            guard([&] {
+                if (auto document = userDocuments_.find(id);
+                    document != userDocuments_.end() && document->second.workingCopyNeedsRefresh)
+                    throw std::runtime_error("Resolve the pending User Space save before deleting this draft.");
+                library_.removeLocal(id, gen);
+                userDocuments_.erase(id);
+                reloadPlace("");
+                page(Page::Write);
+            });
         };
         confirm_.show();
     }
     void initShortcuts() {
-        window_.addShortcut(ui::ControlModifier,'s',[this] { flush(); });
+        window_.addShortcut(ui::ControlModifier, 's', [this] { saveDocument(); });
         window_.addShortcut(ui::ControlModifier,'n',[this] { newDraft(); });
         window_.addShortcut(ui::ControlModifier,'l',[this] { toggleNavigator(); });
-        window_.addShortcut(ui::ControlModifier,'o',[this] { filePage(Page::Import); });
+        window_.addShortcut(ui::ControlModifier, 'o', [this] {
+            if (localExport_.hasSession())
+                selectUserDocument(LocalExport::Selection::Edit);
+            else
+                filePage(Page::Import);
+        });
         window_.addShortcut(ui::ControlModifier,'e',[this] { filePage(Page::Export); });
         window_.addShortcut(ui::ControlModifier,'f',[this] { openFind(); });
         window_.addShortcut(ui::ControlModifier,'b',[this] { if (bold_->isEnabled()) body_->wrap("**"); });
@@ -2245,6 +2515,10 @@ private:
     Page page_=Page::Write;
     WritingPlace place_;
     Draft current_{};
+
+    std::map<std::string, OpenDocument> userDocuments_;
+    bool closePrepared_ = false;
+
     std::vector<Project> allProjects_;
     std::vector<Module> modules_;
     std::vector<Entry> writings_;
@@ -2296,7 +2570,7 @@ private:
     Manuscript* body_;
     WorkButton *focus_, *cloudButton_, *appearanceButton_, *newWriting_, *moduleButton_, *newProject_, *up_, *down_;
     WorkButton *history_, *undo_, *redo_, *bold_, *italic_, *underline_, *strike_, *superscript_, *subscript_, *indent_, *outdent_, *find_, *previewButton_, *next_, *replace_, *endFind_;
-    WorkButton *emptyNew_, *browse_, *submit_, *back_, *import_, *export_, *move_, *delete_;
+    WorkButton *emptyNew_, *browse_, *submit_, *back_, *open_, *save_, *import_, *export_, *move_, *delete_;
     std::unique_ptr<ui::DialogWindow> movePanel_;
     ui::FileChooser chooser_;
     ApplianceFiles applianceFiles_;
@@ -2338,7 +2612,7 @@ int main(int argc, char** argv)
         if (appliance) window.setFullScreen(true);
         workspace->start(input);
         int result = app.run();
-        return workspace->flush() ? result : 1;
+        return workspace->prepareClose() ? result : 1;
     } catch (const std::exception& error) {
         std::cerr << nordwrite::product::name << ": " << error.what() << '\n'; return 1;
     }

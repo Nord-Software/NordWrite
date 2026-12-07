@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,14 @@ namespace nordwrite {
 class LocalExport {
 public:
     using Saved = std::function<void(const std::string&)>;
+    using Opened = std::function<void(
+        const std::filesystem::path&,
+        const std::string&,
+        const std::string&
+    )>;
+    using Failed = std::function<void(const std::string&)>;
+    using Committed = std::function<void()>;
+    enum class Selection { Import, Edit };
 
     LocalExport(
         ui::Window& parent,
@@ -36,6 +45,143 @@ public:
     bool isBusy() const
     {
         return api_.isBusy() || choosing_;
+    }
+
+    bool hasSession() const
+    {
+        const auto* channel = std::getenv("NORD_USER_API_CHANNEL");
+        return channel && std::string_view(channel) == "stdin-seqpacket-v1";
+    }
+
+    bool selectDocument(Selection selection, Opened opened, Failed failed)
+    {
+        if (!hasSession() || isBusy() || !opened || !failed)
+            return false;
+
+        const bool edit = selection == Selection::Edit;
+        return api_.request(
+            "capabilities.request",
+            {
+                {"capability", edit ? "documents.sync" : "documents.import"},
+                {"resource", nord::base::json::Value::object({{"kind", "file"}})},
+                {"access", edit ? "write" : "read"},
+                {"duration", edit ? "persistent" : "once"}
+            },
+            [edit, opened = std::move(opened), failed = std::move(failed)](auto result) {
+                if (!result.ok) {
+                    failed(result.error);
+                    return;
+                }
+
+                const std::filesystem::path path(result.data["path"].toString());
+                const auto documentId = result.data["document_id"].toString();
+                const std::filesystem::path sessionRoot("/run/nord/user-space/Session");
+
+                if (!result.data["approved"].toBool() ||
+                    !result.data["provisioned"].toBool() ||
+                    !path.is_absolute() ||
+                    path.lexically_normal() != path ||
+                    path.parent_path().parent_path() != sessionRoot ||
+                    path.filename().empty() ||
+                    (edit && (documentId.empty() ||
+                     path.parent_path().filename().string() != documentId)) ||
+                    (!edit && !documentId.empty())) {
+                    failed("The User API returned an invalid document session.");
+                    return;
+                }
+
+                opened(
+                    path,
+                    documentId,
+                    result.data["permission_id"].toString()
+                );
+            }
+        );
+    }
+
+    bool discoverDocuments(Opened opened, Failed failed)
+    {
+        if (!hasSession() || isBusy() || !opened || !failed)
+            return false;
+
+        return api_.request(
+            "documents.session",
+            {},
+            [opened = std::move(opened),
+             failed = std::move(failed)](auto result) {
+
+                if (!result.ok) {
+                    failed(result.error);
+                    return;
+                }
+
+                const std::filesystem::path root(
+                    "/run/nord/user-space/Session"
+                );
+
+                for (const auto& item :
+                     result.data["documents"].toArray()) {
+
+                    const std::filesystem::path path(
+                        item["path"].toString()
+                    );
+
+                    const auto documentId =
+                        item["document_id"].toString();
+
+                    const auto permissionId =
+                        item["permission_id"].toString();
+
+                    if (
+                        !path.is_absolute() ||
+                        path.lexically_normal() != path ||
+                        path.parent_path().parent_path() != root ||
+                        path.parent_path().filename().string() != documentId ||
+                        documentId.empty() ||
+                        permissionId.empty() ||
+                        permissionId.find_first_not_of("0123456789")
+                            != std::string::npos
+                    ) {
+                        failed("Invalid persistent document session.");
+                        return;
+                    }
+
+                    opened(path, documentId, permissionId);
+                }
+            }
+        );
+    }
+
+    bool commitDocument(
+        const std::string& documentId,
+        Committed committed,
+        Failed failed)
+    {
+        if (isBusy() || documentId.empty() ||
+            !committed || !failed)
+            return false;
+
+        return api_.request(
+            "documents.commit",
+            {
+                {"document_id", documentId}
+            },
+            [documentId,
+             committed = std::move(committed),
+             failed = std::move(failed)](auto result) mutable {
+                if (!result.ok) {
+                    failed(result.error);
+                    return;
+                }
+
+                if (!result.data["committed"].toBool() ||
+                    result.data["document_id"].toString() != documentId) {
+                    failed("Invalid document commit response.");
+                    return;
+                }
+
+                committed();
+            });
     }
 
     void show(
