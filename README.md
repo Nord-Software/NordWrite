@@ -33,7 +33,14 @@ compatible graphical environment.
 Nord Write has also been compiled, installed and executed
 natively on NordOS.
 
-This is a development preview.
+This is a development preview. The Debian download above is a published
+build, separate from newer source work on NordOS.
+
+On current NordOS development builds, Nord Write uses persistent User API
+document sessions to reopen authorized documents and save edits back
+through the session. See the [NordOS lifecycle test](https://github.com/serjykalstryke/NordOS/blob/main/implementations/nordos-independent/tests/write-lifecycle.md)
+for the developer VM workflow. This does not change the Debian download
+or the released TypewriterOS image.
 
 ## Writing philosophy
 
