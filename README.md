@@ -1,5 +1,7 @@
 # Nord Write
 
+See [Current project state](docs/PROJECT-STATE.md) for the capabilities, supported builds, and limits of this repository.
+
 **A native writing studio for creative work.**
 
 Nord Write is a writing and manuscript development application
