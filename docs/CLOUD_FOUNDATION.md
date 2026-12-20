@@ -2,7 +2,7 @@
 
 Working proposal • November 24, 2026
 
-David's new direction is to build NordOS's own account, cloud storage, and writing software. This first prototype exercises those responsibilities together while retaining the modular boundaries in [the system architecture](SYSTEM_ARCHITECTURE.md). The local reference implementation passed its first API and browser workflow checks on November 24, 2026. The [validation record](CLOUD_VALIDATION.md) gives the observed evidence and limits. There is no public deployment.
+David's new direction is to build NordOS's own account, cloud storage, and writing software. This first prototype exercises those responsibilities together while retaining the modular boundaries in [the Nord Platform architecture](https://github.com/serjykalstryke/NordOS/blob/main/docs/architecture/PLATFORM.md). The local reference implementation passed its first API and browser workflow checks on November 24, 2026. The [validation record](CLOUD_VALIDATION.md) gives the observed evidence and limits. There is no public deployment.
 
 “Nord Account,” “Nord Cloud,” and “Nord Write” are working names proposed for this slice. They are not finalized product names or additional accepted platform contracts.
 
