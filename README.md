@@ -22,12 +22,12 @@ environment without sacrificing functionality.
 
 | Product | Download |
 | --- | --- |
-| Nord Write for Linux AMD64 | [Desktop package](https://github.com/serjykalstryke/NordWrite/releases/download/write-3b41d6b76994/nord-write_0.4.1%2Bgit3b41d6b76994_amd64.deb) |
-| Nord Cloud reference server | [Server package](https://github.com/serjykalstryke/NordWrite/releases/download/write-3b41d6b76994/nordos-cloud_0.4.1%2Bgit3b41d6b76994_amd64.deb) |
-| TypewriterOS | [Bootable operating system](https://github.com/serjykalstryke/TypewriterOS/releases/tag/v0.4.2) |
+| Nord Write for Linux AMD64 | [Desktop package](https://github.com/Nord-Software/NordWrite/releases/download/write-3b41d6b76994/nord-write_0.4.1%2Bgit3b41d6b76994_amd64.deb) |
+| Nord Cloud reference server | [Server package](https://github.com/Nord-Software/NordWrite/releases/download/write-3b41d6b76994/nordos-cloud_0.4.1%2Bgit3b41d6b76994_amd64.deb) |
+| TypewriterOS | [Bootable operating system](https://github.com/Nord-Software/TypewriterOS/releases/tag/v0.4.2) |
 
-[Release notes](https://github.com/serjykalstryke/NordWrite/releases/tag/write-3b41d6b76994) |
-[SHA-256 checksums](https://github.com/serjykalstryke/NordWrite/releases/download/write-3b41d6b76994/write-3b41d6b76994.sha256)
+[Release notes](https://github.com/Nord-Software/NordWrite/releases/tag/write-3b41d6b76994) |
+[SHA-256 checksums](https://github.com/Nord-Software/NordWrite/releases/download/write-3b41d6b76994/write-3b41d6b76994.sha256)
 
 The current desktop release targets Debian 13 AMD64 with a
 compatible graphical environment.
@@ -40,7 +40,7 @@ build, separate from newer source work on NordOS.
 
 On current NordOS development builds, Nord Write uses persistent User API
 document sessions to reopen authorized documents and save edits back
-through the session. See the [NordOS lifecycle test](https://github.com/serjykalstryke/NordOS/blob/main/implementations/nordos-independent/tests/write-lifecycle.md)
+through the session. See the [NordOS lifecycle test](https://github.com/Nord-Software/NordOS/blob/main/implementations/nordos-independent/tests/write-lifecycle.md)
 for the developer VM workflow. This does not change the Debian download
 or the released TypewriterOS image.
 
@@ -239,9 +239,9 @@ application build dependency.
 
 ## Related projects
 
-- [NordOS](https://github.com/serjykalstryke/NordOS)
-- [Nord Toolkit](https://github.com/serjykalstryke/NordToolkit)
-- [TypewriterOS](https://github.com/serjykalstryke/TypewriterOS)
+- [NordOS](https://github.com/Nord-Software/NordOS)
+- [Nord Toolkit](https://github.com/Nord-Software/NordToolkit)
+- [TypewriterOS](https://github.com/Nord-Software/TypewriterOS)
 
 Nord Write owns the shared writing application.
 TypewriterOS owns its operating-system image and appliance
